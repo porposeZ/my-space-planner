@@ -5,6 +5,8 @@ import {resolve,relative,sep} from 'node:path';
 import {createHmac,timingSafeEqual,scryptSync} from 'node:crypto';
 import {pathToFileURL} from 'node:url';
 import {createFinanceService} from './finance-service.mjs';
+import {createAlfaSettings} from './alfa-settings.mjs';
+import {loadAlfaConfig} from './alfa-readonly.mjs';
 const require=createRequire(import.meta.url);
 let Miniflare;try{({Miniflare}=require('miniflare'));}catch{({Miniflare}=createRequire(require.resolve('wrangler/package.json'))('miniflare'));}
 const cookieName='planner_session';
@@ -22,9 +24,10 @@ export async function createPlannerServer(options={}){
  function sessionCookie(){const value=Buffer.from(JSON.stringify({id:owner,expires:Date.now()+7*86400000})).toString('base64url');return `${cookieName}=${value}.${sign(value)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=604800${publicURL.protocol==='https:'?'; Secure':''}`;}
  function authenticated(request){try{const pair=(request.headers.cookie||'').split(';').map(s=>s.trim()).find(s=>s.startsWith(cookieName+'='));if(!pair)return false;const [value,signature]=pair.slice(cookieName.length+1).split('.'),expected=Buffer.from(sign(value)),actual=Buffer.from(signature||'');if(actual.length!==expected.length||!timingSafeEqual(actual,expected))return false;const data=JSON.parse(Buffer.from(value,'base64url'));return data.id===owner&&data.expires>Date.now();}catch{return false;}}
  const workerRoot=resolve(root,'dist/server'),index=resolve(workerRoot,'index.js'),files=await walk(workerRoot),bindings={...Object.fromEntries(Object.entries(config).filter(([name,value])=>typeof value==='string'&&!name.startsWith('PLANNER_ALFA_')&&(name.startsWith('PLANNER_')||name.startsWith('GOOGLE_INBOX_')))),PLANNER_SELF_HOSTED:'true',PLANNER_OWNER_ID:owner};
- const mf=new Miniflare({modules:[index,...files.filter(f=>f!==index)].map(path=>({type:'ESModule',path})),modulesRoot:workerRoot,compatibilityDate:'2026-05-15',compatibilityFlags:['nodejs_compat'],d1Databases:['DB'],r2Buckets:['BUCKET'],d1Persist:resolve(stateDir,'d1'),r2Persist:resolve(stateDir,'r2'),bindings,cf:false});
+ const mf=new Miniflare({modules:[index,...files.filter(f=>f!==index)].map(path=>({type:'ESModule',path})),modulesRoot:workerRoot,compatibilityDate:'2026-05-15',compatibilityFlags:['nodejs_compat'],d1Databases:['DB'],r2Buckets:['BUCKET'],d1Persist:resolve(stateDir,'d1'),r2Persist:resolve(stateDir,'r2'),bindings,cf:false,...(options.fetchMock?{fetchMock:options.fetchMock}:{})});
  try{const database=await mf.getD1Database('DB');await database.prepare('CREATE TABLE IF NOT EXISTS __planner_migrations (name TEXT PRIMARY KEY)').run();for(const file of (await readdir(resolve(root,'drizzle'))).filter(s=>s.endsWith('.sql')).sort()){if(await database.prepare('SELECT name FROM __planner_migrations WHERE name = ?').bind(file).first())continue;const statements=(await readFile(resolve(root,'drizzle',file),'utf8')).split('--> statement-breakpoint').filter(s=>s.trim()).map(sql=>database.prepare(sql));await database.batch([...statements,database.prepare('INSERT INTO __planner_migrations (name) VALUES (?)').bind(file)]);}}catch(error){await mf.dispose();throw error;}
- const finance=createFinanceService({database:await mf.getD1Database('DB'),config});
+ const alfaSettings=createAlfaSettings(stateDir,config.PLANNER_SESSION_KEY,config.PLANNER_ALFA_CONFIG_FILE);
+ const finance=createFinanceService({database:await mf.getD1Database('DB'),config,bankConfig:()=>alfaSettings.forRead(()=>loadAlfaConfig(config.PLANNER_ALFA_CONFIG_FILE))});
  const assets=resolve(root,'dist/client'),attempts=new Map(),pushProxyNonces=new Set();
  const server=http.createServer(async(request,response)=>{
   try{
@@ -55,6 +58,21 @@ export async function createPlannerServer(options={}){
     const pathname=decodeURIComponent(url.pathname),path=resolve(assets,'.'+pathname);if(!relative(assets,path).startsWith('..')&&path.startsWith(assets+sep)){try{if((await stat(path)).isFile()){const types={'.js':'application/javascript','.css':'text/css','.png':'image/png','.svg':'image/svg+xml','.webmanifest':'application/manifest+json','.gs':'text/plain; charset=utf-8'},extension=path.slice(path.lastIndexOf('.'));response.setHeader('Content-Type',types[extension]||'application/octet-stream');response.setHeader('Cache-Control',url.pathname.startsWith('/_next/static/')?'public, max-age=31536000, immutable':url.pathname==='/sw.js'?'no-cache':'public, max-age=3600');response.end(await readFile(path));return;}}catch{}}
    }
    const inbound=url.pathname==='/api/google/inbound'&&method==='POST';const assistant=url.pathname.startsWith('/api/assistant/')&&!!config.PLANNER_ASSISTANT_API_KEY&&request.headers.authorization==='Bearer '+config.PLANNER_ASSISTANT_API_KEY;if(!inbound&&!assistant&&!authenticated(request)){if(url.pathname.startsWith('/api/')){response.writeHead(401,{'Content-Type':'application/json'});response.end(JSON.stringify({error:'Войдите в приложение. Правки остаются на устройстве.'}));}else{response.writeHead(303,{Location:'/login?return_to='+encodeURIComponent(safePath(url.pathname+url.search))});response.end();}return;}
+   if(url.pathname==='/api/settings/integrations'){
+    response.setHeader('Content-Type','application/json; charset=utf-8');
+    if(method!=='GET'){response.writeHead(405);response.end(JSON.stringify({error:'Метод не поддерживается.'}));return;}
+    response.end(JSON.stringify({telegramConfigured:!!(config.PLANNER_TELEGRAM_BOT_TOKEN&&config.PLANNER_TELEGRAM_CHAT_ID),assistantConfigured:!!config.PLANNER_ASSISTANT_API_KEY,pushProvisioned:!!(config.PLANNER_VAPID_PUBLIC_KEY&&config.PLANNER_VAPID_PRIVATE_KEY),googleInboxProvisioned:!!(config.GOOGLE_INBOX_SHEET_ID&&config.GOOGLE_INBOX_SECRET)}));return;
+   }
+   if(url.pathname==='/api/settings/alfa'||url.pathname==='/api/settings/alfa/check'){
+    const check=url.pathname.endsWith('/check');
+    response.setHeader('Content-Type','application/json; charset=utf-8');
+    if(!(check?method==='POST':['GET','PUT','DELETE'].includes(method))){response.writeHead(405);response.end(JSON.stringify({error:'Метод не поддерживается.'}));return;}
+    if(method!=='GET'&&request.headers.origin!==publicURL.origin){response.writeHead(403);response.end(JSON.stringify({error:'Изменения доступны только из приложения.'}));return;}
+    try{
+      const result=method==='GET'?await alfaSettings.status():method==='DELETE'?await alfaSettings.remove():await (async()=>{let input;try{input=JSON.parse((await bodyOf(request,45000)).toString('utf8'));}catch(e){if(e.status)throw e;throw Object.assign(new Error('Проверьте поля формы.'),{status:400});}return check?alfaSettings.check(input):alfaSettings.save(input);})();
+      response.end(JSON.stringify(result));
+    }catch(error){response.writeHead(error.status||500);response.end(JSON.stringify({error:error.status?error.message:'Не удалось изменить настройку.'}));}return;
+   }
    if(url.pathname==='/api/finance'){
     response.setHeader('Content-Type','application/json; charset=utf-8');
     if(method!=='GET'&&method!=='POST'){response.writeHead(405);response.end(JSON.stringify({error:'Метод не поддерживается.'}));return;}

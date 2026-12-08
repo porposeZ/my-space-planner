@@ -17,15 +17,14 @@ your instance's data separately; never publish the volume or the secrets folder.
 
 ## Integrations are optional
 
+- **Google Sheets**: in Settings, use an Apps Script URL from your account to connect, test, replace, or disconnect. This existing task link can read the selected row and update its selected status cell. The saved script URL is not echoed by the settings API.
 - **Google Inbox** uses the provided Google Apps Script and the app's Incoming
   settings, not Google OAuth. Use a spreadsheet you control. Do not reuse any
   spreadsheet ID or connection secret from another deployment.
 - **Telegram and assistant** use credentials supplied to the server by the
   operator; inspect variable names in `.env.example`. They are not a shared
   service, and no settings screen for these credentials is claimed.
-- **Alfa** is not mounted in the base Compose file. For the optional read-only
-  bank connection, inspect the example Compose override; the default install
-  does not require it.
+- **Alfa**: in self-hosted Settings → Finance · Alfa-Bank, the owner can check the fields locally, save, replace or disconnect a read-only BaaS connection for a business account. Provide your assigned API key and TLS certificate/private-key PEM pair. The check validates format, date and matching TLS files without sending a bank request. Credentials are encrypted in the instance's data directory; keep the server session secret and data backups private. The browser sees only connection state and last four account digits. Actual statement refresh uses only the allowlisted read methods on the bank host. No payment API is exposed. The optional server-config override remains available for operators; in-app disconnection disables it for the current instance without modifying its files.
 
 ## Development and validation
 
@@ -34,6 +33,8 @@ Linux, Node.js 22.13 or newer (Node 24 recommended), and Corepack/pnpm 11.25.0:
     bash scripts/sites-env.sh -- bash scripts/install-pnpm.sh
     PLANNER_SELF_HOSTED=true node scripts/run-framework.mjs build
     node scripts/test-self-hosted.mjs
+    node scripts/test-integration-settings.mjs # uses openssl for an ephemeral local certificate
+    node scripts/test-google-settings.mjs
     node scripts/test-google-script.mjs
     node scripts/test-inbox-script.mjs
 

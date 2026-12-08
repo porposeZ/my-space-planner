@@ -21,11 +21,11 @@ function validateLinks(state,t){
  if(t.duplicateOf&&(state.transactions.find(x=>x.id===t.duplicateOf)?.duplicateOf||state.transactions.some(x=>x.duplicateOf===t.id)))throw new FinanceError(400,'Выберите исходную операцию, а не другую копию.');
  if(t.kind==='refund'&&t.linkedId){const original=state.transactions.find(x=>x.id===t.linkedId);if(original?.kind!=='expense')throw new FinanceError(400,'Возврат связывается с расходом.');}
 }
-export function createFinanceService({database,config,now=()=>new Date(),bankFetch=fetchAlfaSnapshot}){
+export function createFinanceService({database,config,now=()=>new Date(),bankFetch=fetchAlfaSnapshot, bankConfig=()=>loadAlfaConfig(config.PLANNER_ALFA_CONFIG_FILE)}){
  const syncing=new Set();let lastAttempt=0;
  async function read(user){const row=await database.prepare('SELECT data,revision FROM finance_state WHERE user_id = ?').bind(user).first();return row?{state:JSON.parse(row.data),revision:row.revision}:{state:initialFinance(),revision:0};}
  async function save(user,state,revision){const at=now().toISOString(),data=JSON.stringify(state);if(state.transactions.length>20000||data.length>12*1024*1024)throw new FinanceError(413,'Лимит истории достигнут. Сначала выгрузите архив.');const q=revision===0?database.prepare('INSERT INTO finance_state (user_id,data,revision,updated_at) VALUES (?,?,1,?) ON CONFLICT(user_id) DO NOTHING').bind(user,data,at):database.prepare('UPDATE finance_state SET data=?,revision=revision+1,updated_at=? WHERE user_id=? AND revision=?').bind(data,at,user,revision);if((await q.run()).meta.changes!==1)throw new FinanceError(409,'Финансы изменены в другой вкладке. Обновите данные, ввод останется в форме.');return revision+1;}
- async function configured(){try{return !!await loadAlfaConfig(config.PLANNER_ALFA_CONFIG_FILE);}catch{return false;}}
+ async function configured(){try{return !!await bankConfig();}catch{return false;}}
  async function response(user){const result=await read(user);return {...result,bankConfigured:await configured(),today:financeDay(now()),now:now().toISOString(),budget:budget(result.state,now()),analysis:analysis(result.state,financeDay(now()))};}
  async function mutate(user,raw){
   const envelope=z.object({operationId:z.string().uuid(),revision:z.number().int().min(0),command:mutation}).strict().safeParse(raw);if(!envelope.success)throw new FinanceError(400,'Проверьте суммы, даты и поля формы.');
@@ -35,7 +35,7 @@ export function createFinanceService({database,config,now=()=>new Date(),bankFet
   const state=current.state,today=financeDay(now());
   if(command.action==='sync'){
    if(syncing.has(user)||Date.now()-lastAttempt<60000)throw new FinanceError(429,'Синхронизация уже идёт или запускалась меньше минуты назад.');
-   let bank;try{bank=await loadAlfaConfig(config.PLANNER_ALFA_CONFIG_FILE);}catch{throw new FinanceError(503,alfaErrorText.configuration);}if(!bank)throw new FinanceError(503,'Банк не подключён. Сначала настройте ключ и TLS на сервере.');
+   let bank;try{bank=await bankConfig();}catch{throw new FinanceError(503,alfaErrorText.configuration);}if(!bank)throw new FinanceError(503,'Банк не подключён. Сначала откройте «Настройки → Финансы · Альфа-Банк».');
    syncing.add(user);lastAttempt=Date.now();const attempt=now().toISOString();
    try{const range=syncRange(state.bank.scannedThrough,today),result=await bankFetch(bank,range);
     // Re-read after network I/O: never overwrite a simultaneous manual edit with stale data.

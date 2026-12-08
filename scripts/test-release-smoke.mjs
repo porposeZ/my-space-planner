@@ -21,8 +21,11 @@ try{
  const invalid=await request('/api/google',{method:'POST',headers:ownerHeaders(),body:JSON.stringify({action:'connect',url:'invalid'})});check('invalid Google URL',invalid.status===400);
  const db=await app.mf.getD1Database('DB');
  await db.prepare('INSERT INTO integrations (user_id,url,checked_at) VALUES (?,?,?)').bind(config.PLANNER_OWNER_ID,'https://script.google.com/macros/s/FictionalOfflineFixture/exec',Date.now()).run();
- get=await request('/api/google',{headers:ownerHeaders()});check('stored synthetic configuration visible',get.status===200&&(await get.json()).connection?.url.endsWith('/FictionalOfflineFixture/exec'));
+ get=await request('/api/google',{headers:ownerHeaders()});check('stored synthetic configuration visible',get.status===200&&Object.keys((await get.json()).connection).join(',')==='checkedAt');
  const removal=await request('/api/google',{method:'DELETE',headers:ownerHeaders()});check('Google disconnect',removal.status===200);
  get=await request('/api/google',{headers:ownerHeaders()});check('Google cleared',get.status===200&&(await get.json()).connection===null);
+ const integrations=await request('/api/settings/integrations',{headers:ownerHeaders()});check('no-provider status',integrations.status===200&&Object.values(await integrations.json()).every(x=>x===false));
+ check('status protected',(await request('/api/settings/integrations')).status===401);
+ check('status read only',(await request('/api/settings/integrations',{method:'POST',headers:ownerHeaders(),body:'{}'})).status===405);
  console.log('PASS: '+count+' no-provider and offline Google assertions');
 }finally{if(app){app.server.closeAllConnections();await app.close()}await rm(stateDir,{recursive:true,force:true});}
