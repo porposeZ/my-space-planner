@@ -1,0 +1,13 @@
+import assert from 'node:assert/strict';
+import {createRequire} from 'node:module';
+import {resolve} from 'node:path';
+import {pathToFileURL} from 'node:url';
+const require=createRequire(import.meta.url),wr=createRequire(require.resolve('wrangler/package.json'));
+const target=resolve('.sites-runtime/test-placement.mjs');await wr('esbuild').build({entryPoints:['lib/board-placement.ts'],bundle:true,platform:'node',format:'esm',outfile:target});
+const {freeBoardPoint}=await import(pathToFileURL(target).href);
+const origin={x:-140,y:200};assert.deepEqual(freeBoardPoint(origin,[]),origin);
+const first={...origin,width:300,height:116};const second=freeBoardPoint(origin,[first]);assert.ok(second.x>=first.x+first.width+20||second.y>=first.y+first.height+20);
+assert.deepEqual(freeBoardPoint(origin,[{...first,isDeleted:true}]),origin);
+const large=freeBoardPoint(origin,[first],800,600);assert.ok(large.x>=first.x+first.width+20||large.y>=first.y+first.height+20);
+const occupied=[];for(let i=0;i<200;i++)occupied.push({x:origin.x+(i%4)*332,y:origin.y+Math.floor(i/4)*148,width:300,height:116});const fallback=freeBoardPoint(origin,occupied);assert.ok(fallback.y>Math.max(...occupied.map(e=>e.y+e.height)));
+console.log('PASS: 5 placement checks — empty, occupied, deleted, large images, crowded canvas');

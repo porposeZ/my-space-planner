@@ -1,0 +1,33 @@
+import assert from 'node:assert/strict';
+import {createRequire} from 'node:module';
+import {readFile,readdir} from 'node:fs/promises';
+import {createFinanceService} from '../self-hosted/finance-service.mjs';
+import {normalizeAlfa,fetchAlfaSnapshot,alfaTransport,syncRange} from '../self-hosted/alfa-readonly.mjs';
+const require=createRequire(import.meta.url),wr=createRequire(require.resolve('wrangler/package.json')),{Miniflare}=wr('miniflare');
+const mf=new Miniflare({modules:true,script:'export default {fetch(){return new Response("ok")}}',compatibilityDate:'2026-05-15',d1Databases:['DB']});
+let checks=0;const check=(label,value)=>{assert.ok(value,label);checks++;};
+try{
+ const database=await mf.getD1Database('DB');for(const file of (await readdir('drizzle')).filter(x=>x.endsWith('.sql')).sort())for(const sql of (await readFile('drizzle/'+file,'utf8')).split('--> statement-breakpoint').filter(x=>x.trim()))await database.prepare(sql).run();
+ const now=()=>new Date('2026-10-21T05:00:00Z'),service=createFinanceService({database,config:{},now});let data=await service.read('owner');check('read never writes defaults',data.revision===0);check('bank disconnected without credentials',!data.bankConfigured&&data.state.bank.lastSuccess===null);
+ const range=syncRange('2026-07-01','2026-10-21');check('long outage backfills instead of silently skipping history',range.from==='2026-06-28'&&range.to==='2026-08-01');
+ const command=(c,revision=data.revision,id=crypto.randomUUID())=>({command:c,revision,operationId:id});
+ let save=command({action:'balance',amount:1000000});data=await service.mutate('owner',save);check('balance persisted',data.state.settings.opening.amount===1000000);const replay=await service.mutate('owner',save);check('idempotent retry',replay.revision===data.revision);await assert.rejects(()=>service.mutate('owner',{...save,command:{action:'balance',amount:1}}),/другим содержимым/);checks++;
+ check('other user isolated',(await service.read('other')).state.settings.opening===null);await assert.rejects(()=>service.mutate('owner',command({action:'balance',amount:1},0)),/изменены/);checks++;
+ await assert.rejects(()=>service.mutate('owner',command({action:'balance',amount:1.01})),/Проверьте/);checks++;
+ await assert.rejects(()=>service.mutate('owner',command({action:'settings',settings:{...data.state.settings,secret:'oops'}})),/Проверьте/);checks++;
+ const t={id:crypto.randomUUID(),day:'2026-10-21',amount:12345,kind:'expense',status:'posted',merchant:'ТЕСТ, изолированные данные',category:'Продукты',note:''};
+ save=command({action:'record',transaction:t});data=await service.mutate('owner',save);check('manual expense affects funds',data.budget.balance===987655);const duplicate=await service.mutate('owner',save);check('expense retry not doubled',duplicate.state.transactions.length===1);
+ await assert.rejects(()=>service.mutate('owner',command({action:'record',transaction:{...t,id:crypto.randomUUID(),day:'2026-10-22'}})),/Будущие/);checks++;
+ data=await service.mutate('owner',command({action:'edit',id:t.id,changes:{category:'Дом'}}));check('manual category editable',data.state.transactions[0].category==='Дом');
+ await assert.rejects(()=>service.mutate('owner',command({action:'edit',id:t.id,changes:{source:'alfa'}})),/Проверьте/);checks++;
+ data=await service.mutate('owner',command({action:'edit',id:t.id,changes:{status:'cancelled'}}));check('soft cancellation restores funds',data.budget.balance===1000000);
+ await assert.rejects(()=>service.mutate('owner',command({action:'sync'})),/Банк не подключён/);checks++;
+ const account='40702810000000000001',row={transactionId:'fixture-1',direction:'DEBIT',operationDate:'2026-10-21T01:00:00Z',amount:{amount:123.45,currencyName:'RUR'},paymentPurpose:'Покупка',rurTransfer:{payeeName:'Фикстура',payeeAccount:'40702810000000000002'}};
+ const mapped=normalizeAlfa(row,account,'2026-10-21');check('statement normalized precisely',mapped.amount===12345&&mapped.kind==='expense'&&mapped.status==='posted');check('account and bank ID not exposed',!JSON.stringify(mapped).includes(account)&&!JSON.stringify(mapped).includes('fixture-1'));
+ assert.throws(()=>normalizeAlfa({...row,amount:{amount:1,currencyName:'USD'}},account,'2026-10-21'));checks++;
+ let paths=[];const snapshot=await fetchAlfaSnapshot({accountNumber:account},{from:'2026-10-21',to:'2026-10-21',request:async(path,q)=>{paths.push(path);if(path.endsWith('/summary'))return {closingBalance:{amount:999.11,currencyName:'RUR'}};return {transactions:[row],_links:[]};}});check('snapshot uses only allowed GET documents',paths.length===2&&snapshot.balance===99911&&snapshot.transactions.length===1);
+ await assert.rejects(()=>alfaTransport({})('/api/jp/v1/payments',{}),/method_not_allowed/);checks++;
+ await assert.rejects(()=>fetchAlfaSnapshot({accountNumber:account},{from:'2026-10-21',to:'2026-10-21',request:async()=>({transactions:[],_links:[{rel:'next',href:'?page=0'}]})}),/pagination/);checks++;
+ let pages=0;await fetchAlfaSnapshot({accountNumber:account},{from:'2026-10-21',to:'2026-10-21',request:async(path,q)=>{if(path.endsWith('summary'))return {closingBalance:{amount:0,currencyName:'RUR'}};pages++;return {transactions:q.page===1?[row]:[],_links:q.page===1?[{rel:'next',href:'https://evil.example/leak?page=2'}]:[]};}});check('pagination never follows untrusted host/path',pages===2);
+ console.log('PASS '+checks+' finance API and isolated Alfa adapter checks');
+}finally{await mf.dispose();}

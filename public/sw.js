@@ -1,0 +1,22 @@
+const CACHE='my-space-v5';
+const safeAsset=url=>url.origin===self.location.origin&&(/^\/_next\/static\//.test(url.pathname)||/^\/excalidraw\/fonts\/.+\.woff2$/.test(url.pathname)||/^\/(icon-(180|192|512)\.png|apple-touch-icon\.png|favicon\.svg|manifest\.webmanifest)$/.test(url.pathname));
+async function warmShell(userId){
+ const cache=await caches.open(CACHE);const response=await fetch('/',{cache:'no-store'});if(!response.ok||response.redirected)return;
+ const html=await response.clone().text(),owner=html.match(/data-planner-owner="([^"]+)"/)?.[1];if(!owner||owner!==userId)return;
+ const old=await cache.match('/__owner');if(old&&await old.text()!==owner){await caches.delete(CACHE);}
+ const current=await caches.open(CACHE);await current.put('/__owner',new Response(owner));await current.put('/',response);
+ const visited=new Set(),queue=['/manifest.webmanifest','/icon-192.png','/icon-512.png','/icon-180.png','/favicon.svg'];
+ const scan=text=>{for(const match of text.matchAll(/(?:["'\(])((?:\/_next\/static\/)[^"'\s<>\)\\]+)/g))queue.push(match[1]);};scan(html);
+ while(queue.length&&visited.size<120){const path=queue.shift(),url=new URL(path,self.location.origin);if(!safeAsset(url)||visited.has(url.href))continue;visited.add(url.href);try{const asset=await fetch(url.href);if(!asset.ok)continue;await current.put(url.href,asset.clone());if(/\.(js|mjs|css)$/.test(url.pathname)){const content=await asset.text();scan(content);for(const m of content.matchAll(/(?:from\s*|import\s*\()?['"](\.\.?\/[^'"\s]+\.js)['"]/g))queue.push(new URL(m[1],url).href);}}catch{}}
+}
+self.addEventListener('install',()=>self.skipWaiting());
+self.addEventListener('activate',event=>event.waitUntil((async()=>{for(const key of await caches.keys())if(key.startsWith('my-space-')&&key!==CACHE)await caches.delete(key);await self.clients.claim();})()));
+self.addEventListener('message',event=>{if(event.data?.type==='CACHE_SHELL')event.waitUntil(warmShell(event.data.userId).catch(()=>{}));if(event.data?.type==='CLEAR_CACHE')event.waitUntil(caches.delete(CACHE));});
+self.addEventListener('fetch',event=>{
+ const request=event.request,url=new URL(request.url);if(url.origin!==self.location.origin||request.method!=='GET')return;
+ if(url.pathname.includes('signout')||url.pathname.includes('signin')){event.waitUntil(caches.delete(CACHE));return;}
+ if(request.mode==='navigate'&&url.pathname==='/'){event.respondWith((async()=>{try{const response=await fetch(request);if(response.ok&&!response.redirected){const html=await response.clone().text(),owner=html.match(/data-planner-owner="([^"]+)"/)?.[1];if(owner){const cache=await caches.open(CACHE),old=await cache.match('/__owner');if(old&&await old.text()!==owner)await caches.delete(CACHE);const next=await caches.open(CACHE);await next.put('/__owner',new Response(owner));await next.put('/',response.clone());}else await caches.delete(CACHE);}else if(response.redirected||response.status===401||response.status===403)await caches.delete(CACHE);return response;}catch{const cached=await(await caches.open(CACHE)).match('/');return cached||new Response('Для первого входа нужен интернет. После входа приложение будет доступно без сети.',{status:503,headers:{'Content-Type':'text/plain; charset=utf-8'}});}})());return;}
+ if(safeAsset(url))event.respondWith((async()=>{const cache=await caches.open(CACHE),cached=await cache.match(request);if(cached)return cached;const response=await fetch(request);if(response.ok)await cache.put(request,response.clone());return response;})());
+});
+self.addEventListener('push',event=>event.waitUntil((async()=>{let data={};try{data=event.data?.json()||{};}catch{}await self.registration.showNotification(String(data.title||'Моё пространство').slice(0,180),{body:String(data.body||'Напоминание о задаче').slice(0,500),icon:'/icon-192.png',tag:String(data.tag||'planner').slice(0,200),data:{taskId:typeof data.taskId==='string'?data.taskId:null}});})()));
+self.addEventListener('notificationclick',event=>{event.notification.close();event.waitUntil((async()=>{const taskId=event.notification.data?.taskId,windows=await self.clients.matchAll({type:'window',includeUncontrolled:true}),existing=windows.find(w=>new URL(w.url).origin===self.location.origin);if(existing){await existing.focus();existing.postMessage({type:'open-task',taskId});}else await self.clients.openWindow('/'+(taskId?'?task='+encodeURIComponent(taskId):''));})());});

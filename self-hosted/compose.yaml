@@ -1,0 +1,22 @@
+name: my-space-planner
+services:
+  planner:
+    build:
+      context: ..
+      dockerfile: self-hosted/Dockerfile
+    restart: unless-stopped
+    env_file:
+      - ./secrets/runtime.env
+    ports:
+      - "127.0.0.1:3180:3180"
+    volumes:
+      - planner-data:/data
+    mem_limit: 768m
+    cpus: 1.5
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3180/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+volumes:
+  planner-data:

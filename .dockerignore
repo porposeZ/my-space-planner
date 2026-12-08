@@ -1,0 +1,14 @@
+.git
+node_modules
+dist
+.sites-runtime
+.wrangler
+.vinext
+.next
+.codex
+.agents
+outputs
+.env*
+self-hosted/secrets
+self-hosted/data
+*.tsbuildinfo

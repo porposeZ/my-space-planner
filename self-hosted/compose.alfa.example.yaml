@@ -1,0 +1,8 @@
+# Optional activation only after the owner signs the bank agreement and grants read-only scope.
+# Create real files in self-hosted/secrets/alfa, never edit the tracked example with credentials.
+services:
+  planner:
+    environment:
+      PLANNER_ALFA_CONFIG_FILE: /run/planner-alfa/config.json
+    volumes:
+      - ${PLANNER_ALFA_HOST_DIR:?set PLANNER_ALFA_HOST_DIR}:/run/planner-alfa:ro
